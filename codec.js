@@ -1,5 +1,5 @@
-import {encodeMidp,encodeBest} from './midp-codec.js?v=20261031.10';
-import {nbtSize,nbtWeight} from './numeric-codec.js?v=20261031.10';
+import {encodeMidp,encodeBest} from './midp-codec.js?v=20261031.12';
+import {nbtSize,nbtWeight} from './numeric-codec.js?v=20261031.12';
 const utf8=new TextEncoder();
 export const bytes=s=>utf8.encode(s).length;
 export function snbt(v){
@@ -22,7 +22,7 @@ export function dimensions(w,h,count,settings){
  width=Math.min(width,Math.max(2,Math.floor(Math.sqrt(cap/ratio)/2)*2));
  let height=Math.max(2,Math.round(width*ratio/2)*2);
  while(width*height>cap&&width>2){width-=2;height=Math.max(2,Math.round(width*ratio/2)*2);}
- if(width*height>cap)throw Error('Pixel limit is too small for this aspect ratio. Increase Max pixels per frame.');
+ if(width*height>cap)throw Error('Max pixels per frame is too low for an image this shape. Raise it and try again.');
  return {width,height};
 }
 export function paletteFor(frames,limit,onProgress=()=>{},options={}){

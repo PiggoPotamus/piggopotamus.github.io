@@ -1,10 +1,10 @@
-import {mediaId} from './media-id.js?v=20261031.10';
-import {framePlan,grayscaleFrames} from './timing.js?v=20261031.10';
-import {resizeNearest,resizeBicubic} from './pixels.js?v=20261031.10';
-import {paletteCounts,mediumQualityPalette,highQualityPalette,indexHighQuality,paletteTree,reconstructionError} from './quality.js?v=20261031.10';
-import {dimensions,paletteFor,raster,encodePixels,buildItem} from './codec.js?v=20261031.10';
-import {NBT_QUOTA,ITEM_LIMIT} from './numeric-codec.js?v=20261031.10';
-import {decodeGif} from './gif.js?v=20261031.10';
+import {mediaId} from './media-id.js?v=20261031.12';
+import {framePlan,grayscaleFrames} from './timing.js?v=20261031.12';
+import {resizeNearest,resizeBicubic} from './pixels.js?v=20261031.12';
+import {paletteCounts,mediumQualityPalette,highQualityPalette,indexHighQuality,paletteTree,reconstructionError} from './quality.js?v=20261031.12';
+import {dimensions,paletteFor,raster,encodePixels,buildItem} from './codec.js?v=20261031.12';
+import {NBT_QUOTA,ITEM_LIMIT} from './numeric-codec.js?v=20261031.12';
+import {decodeGif} from './gif.js?v=20261031.12';
 let lastProgress=0;
 const say=(value,message,force=false)=>{const now=performance.now();if(force||now-lastProgress>=33){lastProgress=now;postMessage({type:'progress',value,message});}};
 let last=null,decodedCache=null;
@@ -36,7 +36,7 @@ async function decodeImage(file,settings){
  if(typeof ImageDecoder!=='undefined'&&file.type&&await ImageDecoder.isTypeSupported(file.type)){
   const decoder=new ImageDecoder({data:buffer,type:file.type,preferAnimation:true});
   try{
-   await decoder.tracks.ready;await decoder.completed;
+   try{await decoder.tracks.ready;await decoder.completed;}catch{throw Error("Your browser can't read this image. Try PNG, JPEG, GIF or WebP.");}
    const sourceFrames=decoder.tracks.selectedTrack?.frameCount||1,durations=[];let duration=0;
    for(let i=0;i<sourceFrames;i++){const {image}=await decoder.decode({frameIndex:i,completeFramesOnly:true});try{durations.push(Math.max(20,(image.duration||100000)/1000));duration+=durations[i];}finally{image.close();}say(.03+.08*(i+1)/sourceFrames,'Reading animation timing');}
    const plan=framePlan(duration,settings.tpf,settings.maxFrames,settings.still||sourceFrames===1,settings.capMode),frames=[];let time=0;
@@ -45,16 +45,16 @@ async function decodeImage(file,settings){
    return {frames,duration:sourceFrames>1?duration:0,sourceFrames,clipped:plan.reduced};
   }finally{decoder.close();}
  }
- if(/\.webp$/i.test(file.name)&&!settings.still){const b=new Uint8Array(buffer);if(b.length>21&&(b[20]&2))throw Error('Animated WebP needs ImageDecoder in this browser. Use a GIF, Chrome/Edge.');}
+ if(/\.webp$/i.test(file.name)&&!settings.still){const b=new Uint8Array(buffer);if(b.length>21&&(b[20]&2))throw Error("Your browser can't read animated WebPs. Use a GIF, or try Chrome or Edge.");}
  if(!settings.still&&/\.png$/i.test(file.name)){
-  const view=new DataView(buffer);for(let p=8;p+12<=buffer.byteLength;){const n=view.getUint32(p),tag=view.getUint32(p+4);if(tag===0x6163544c)throw Error('Animated PNG needs ImageDecoder in this browser. Use a GIF.');if(tag===0x49444154)break;if(n>buffer.byteLength-p-12)break;p+=n+12;}
+  const view=new DataView(buffer);for(let p=8;p+12<=buffer.byteLength;){const n=view.getUint32(p),tag=view.getUint32(p+4);if(tag===0x6163544c)throw Error("Your browser can't read animated PNGs. Use a GIF instead.");if(tag===0x49444154)break;if(n>buffer.byteLength-p-12)break;p+=n+12;}
  }
- let bitmap;try{bitmap=await createImageBitmap(new Blob([buffer],{type:file.type}));}catch{throw Error('Your browser cannot decode this image. Try PNG, JPEG, GIF or WebP.');}
+ let bitmap;try{bitmap=await createImageBitmap(new Blob([buffer],{type:file.type}));}catch{throw Error("Your browser can't read this image. Try PNG, JPEG, GIF or WebP.");}
  try{return {frames:[captureImage(bitmap,bitmap.width,bitmap.height,settings,1)],duration:0,sourceFrames:1,clipped:false};}finally{bitmap.close();}
 }
 let memoryNoted=false,weightLimited=false;
 const weightLimit=settings=>Number.isFinite(settings.budget)&&settings.budget>ITEM_LIMIT?Infinity:ITEM_LIMIT;
-function checkMemory(width,height,count){if(width*height*count>32000000&&!memoryNoted){memoryNoted=true;postMessage({type:'warning',message:'Large conversion: continuing. Your browser may use substantial memory; Cancel remains available.'});}}
+function checkMemory(width,height,count){if(width*height*count>32000000&&!memoryNoted){memoryNoted=true;postMessage({type:'warning',message:'This is a big one, so your browser may use a lot of memory. You can still cancel.'});}}
 function rememberRaster(cache,key,value){const pixels=value.reduce((s,f)=>s+f.length,0);if(pixels>8000000)return;cache.rasters.set(key,value);let total=[...cache.rasters.values()].reduce((sum,frames)=>sum+frames.reduce((s,f)=>s+f.length,0),0);while(total>8000000||cache.rasters.size>3){const oldest=cache.rasters.keys().next().value;total-=cache.rasters.get(oldest).reduce((s,f)=>s+f.length,0);cache.rasters.delete(oldest);}}
 function fitQuality(base,settings,name,scale){
  const quality=settings.quality,cap=settings.colors||256,minimum=Math.min(cap,32),all=paletteCounts(cap,quality==='low'||quality==='standard'?'medium':quality),counts=all.filter(n=>n>=minimum),label=quality==='very-high'?'Very high':quality==='high'?'High':quality==='medium'?'Medium':'Low';
@@ -113,13 +113,13 @@ function fitQuality(base,settings,name,scale){
 self.onmessage=async({data})=>{
  try{
   if(data.type==='adjust'){
-   if(!last)throw Error('Convert media first');
+   if(!last)throw Error('Convert a file first');
    const item=buildItem(last.encoded,data.settings,last.name);
-   if(item.bytes>data.settings.budget||item.weight>weightLimit(data.settings))throw Error('New placement settings exceed the item budget. Convert again.');
+   if(item.bytes>data.settings.budget||item.weight>weightLimit(data.settings))throw Error('The item is too big with those placement settings. Convert again.');
    postMessage({type:'adjusted',request:data.request,command:item.command,bytes:item.bytes,commandBytes:item.commandBytes});return;
   }
   if(data.type!=='convert')return;
-  if(typeof OffscreenCanvas==='undefined')throw Error('This browser needs OffscreenCanvas. Please use a current Chrome, Edge, Firefox or Safari.');
+  if(typeof OffscreenCanvas==='undefined')throw Error("Your browser doesn't have OffscreenCanvas, which the converter needs. Use an up-to-date version of Chrome, Edge, Firefox or Safari.");
   const started=performance.now(),settings={...data.settings,quality:data.settings.quality||'medium'};
   lastProgress=0;memoryNoted=false;say(.02,'Reading media',true);
   const reused=!!(data.cacheKey&&decodedCache?.key===data.cacheKey&&decodedCache.quality===(settings.quality||'medium')&&decodedCache.grayscale===!!settings.grayscale);
@@ -133,7 +133,7 @@ self.onmessage=async({data})=>{
   const scale=scaler(settings);let width=base[0].width,height=base[0].height,final=null;
   final=fitQuality(base,settings,data.name,scale);
   if(final){width=final.encoded.width;height=final.encoded.height;}
-  if(!final)throw Error('Cannot fit this media into the item budget. Raise the budget or reduce the frame cap.');
+  if(!final)throw Error("Couldn't fit this into your max item size. Raise Max item size or lower Frame cap.");
   {say(.92,'Optimising item',true);const best=encodePixels(final.indexed,final.palette,width,height,true),item=buildItem(best,settings,data.name);
    if(item.weight<=weightLimit(settings)&&item.bytes<=settings.budget)final.encoded=best;}
   say(.94,'Preparing preview',true);
@@ -143,5 +143,5 @@ self.onmessage=async({data})=>{
   last={encoded:final.encoded,name:data.name};
   const result={width,height,frames:previews.length,colors:final.encoded.colors,bytes:final.item.bytes,entries:final.encoded.entries,entities:4*previews.length,elapsed:performance.now()-started,sourceDuration:media.duration,commandBytes:final.item.commandBytes,quality:settings.quality||'medium',tpf:settings.tpf,ticks:(media.sourceFrames===1||media.frames.length===1&&!media.duration)?0:previews.length*settings.tpf,clipped:media.clipped,sourceFrames:media.sourceFrames,cacheKey:data.cacheKey,oversize:!!final.encoded.oversize,weightLimited,overQuota:final.item.weight>NBT_QUOTA,exactColors:settings.exactColors?settings.colors||256:0};
   postMessage({type:'done',result,command:final.item.command,previews:previews.map(f=>({...f,data:f.data.buffer}))},previews.map(f=>f.data.buffer));
- }catch(error){postMessage({type:'error',request:data.request,message:error instanceof RangeError?'Your browser could not allocate enough memory to finish. Try fewer pixels or frames, or close other tabs.':error.message||String(error)});}
+ }catch(error){postMessage({type:'error',request:data.request,message:error instanceof RangeError?'Your browser ran out of memory. Try fewer pixels or frames, or close other tabs.':error.message||String(error)});}
 };
