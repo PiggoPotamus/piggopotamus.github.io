@@ -1,7 +1,7 @@
-import {copyText,saveBlob} from './downloads.js?v=20261212.2';
-import {createDatapack,syncRecipient} from './datapack.js?v=20261212.2';
-import {exportFilename,exportExtension,formatItem} from './item-format.js?v=20261212.2';
-import {argsFor} from './schematic-options.js?v=20261212.2';
+import {copyText,saveBlob} from './downloads.js?v=20261212.3';
+import {createDatapack,syncRecipient} from './datapack.js?v=20261212.3';
+import {exportFilename,exportExtension,formatItem} from './item-format.js?v=20261212.3';
+import {argsFor} from './schematic-options.js?v=20261212.3';
 const $=s=>document.querySelector(s),form=$('#schemSettings');
 let file=null,worker=null,busy=false,files=[],floor=0,started=0,elapsedTimer=null;
 function progress(value,message){floor=Math.max(floor,value);$('#schemProgress').value=floor;$('#schemPercent').textContent=Math.round(floor*100)+'%';$('#schemStatus').textContent=message;}
@@ -31,7 +31,7 @@ function showFiles(){
 }
 let jobs=0,shownJob=0,early=null,earlyTimer=null,behind=null;
 function handle(data){if(data.type==='progress')progress(data.value,data.message);else if(data.type==='log'){const log=$('#schemLog');log.textContent=(log.textContent+'\n'+data.text).slice(-60000);log.scrollTop=log.scrollHeight;}else if(data.type==='notice')notify(data.text);else if(data.type==='warn')overLimit=data.text;else if(data.type==='done'){notify(overLimit);files=data.files;progress(1,'Complete');setBusy(false);showFiles();if(quickAgain){quickAgain=false;quickConvert();}}else if(data.type==='error'){error(data.message);progress(floor,'Failed');setBusy(false);}}
-function getWorker(){if(worker)return worker;worker=new Worker(new URL('./schematic-worker.js?v=20261212.2',import.meta.url),{type:'module'});worker.onmessage=({data})=>{if(data.job===shownJob)handle(data);else if(early&&data.job===early.id){early.messages.push(data);if(data.type==='done'||data.type==='error')early.finished=true;}else if(behind&&data.job===behind.id&&(data.type==='progress'||data.type==='log'))handle(data);};worker.onerror=()=>{early=null;error('The converter couldn\'t load. Check your connection and try again.');progress(floor,'Failed');setBusy(false);worker?.terminate();worker=null;};return worker;}
+function getWorker(){if(worker)return worker;worker=new Worker(new URL('./schematic-worker.js?v=20261212.3',import.meta.url),{type:'module'});worker.onmessage=({data})=>{if(data.job===shownJob)handle(data);else if(early&&data.job===early.id){early.messages.push(data);if(data.type==='done'||data.type==='error')early.finished=true;}else if(behind&&data.job===behind.id&&(data.type==='progress'||data.type==='log'))handle(data);};worker.onerror=()=>{early=null;error('The converter couldn\'t load. Check your connection and try again.');progress(floor,'Failed');setBusy(false);worker?.terminate();worker=null;};return worker;}
 function request(){const settings=Object.fromEntries(new FormData(form)),message={file,fileKey:[file.name,file.size,file.lastModified].join('|'),args:argsFor(settings,file.name),syntax:settings.syntax,maxBytes:Number(settings.maxSizeKB||0)*1000};return {message,key:JSON.stringify([message.fileKey,message.args,message.syntax,message.maxBytes])};}
 function startEarly(){clearTimeout(earlyTimer);earlyTimer=setTimeout(()=>{if(busy||!file||!form.checkValidity())return;const {message,key}=request();if(early?.key===key)return;early={id:++jobs,key,messages:[]};try{getWorker().postMessage({...message,job:early.id});}catch{early=null;}},600);}
 $('#schemDrop').onclick=()=>$('#schemFile').click();$('#schemFile').onchange=e=>{choose(e.target.files[0]);e.target.value='';};$('#schemDrop').ondragover=e=>e.preventDefault();$('#schemDrop').ondrop=e=>{e.preventDefault();choose(e.dataTransfer.files[0]);};

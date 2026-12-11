@@ -1,11 +1,11 @@
-import {formatItem,exportExtension} from './item-format.js?v=20261212.2';
+import {formatItem,exportExtension} from './item-format.js?v=20261212.3';
 const runtimeURL='https://cdn.jsdelivr.net/pyodide/v314.0.7/full/';
 let runtime,job=0;
 const post=message=>postMessage({...message,job});
 async function load(){
  if(!runtime)runtime=(async()=>{
   post({type:'progress',value:.02,message:'Loading conversion tools (first use can take a moment)…'});
-  const sources=Promise.all([['schem_to_commands.py',"Couldn't load the schematic converter."],['schematic_formats.py',"Couldn't load schematic format support."],['schem_ops.py',"Couldn't load the schematic optimiser."],['schematic_web.py',"Couldn't load the file-size splitter."]].map(async([name,problem])=>{const response=await fetch(new URL('./'+name+'?v=20261212.2',import.meta.url));if(!response.ok)throw Error(problem);return [name,await response.text()];}));
+  const sources=Promise.all([['schem_to_commands.py',"Couldn't load the schematic converter."],['schematic_formats.py',"Couldn't load schematic format support."],['schem_ops.py',"Couldn't load the schematic optimiser."],['schematic_web.py',"Couldn't load the file-size splitter."]].map(async([name,problem])=>{const response=await fetch(new URL('./'+name+'?v=20261212.3',import.meta.url));if(!response.ok)throw Error(problem);return [name,await response.text()];}));
   sources.catch(()=>{});
   const {loadPyodide}=await import(runtimeURL+'pyodide.mjs');
   const py=await loadPyodide({indexURL:runtimeURL});
@@ -23,7 +23,7 @@ async function run(data){
  let inputPath;job=data.job;
  try{
   const py=await load();
-  if(/\.schematic$/i.test(data.file.name)&&!py.FS.analyzePath('/home/pyodide/legacy-states.json').exists){const states=await fetch(new URL('./legacy-states.json?v=20261212.2',import.meta.url));if(!states.ok)throw Error("Couldn't load support for older schematics.");py.FS.writeFile('/home/pyodide/legacy-states.json',await states.text());}
+  if(/\.schematic$/i.test(data.file.name)&&!py.FS.analyzePath('/home/pyodide/legacy-states.json').exists){const states=await fetch(new URL('./legacy-states.json?v=20261212.3',import.meta.url));if(!states.ok)throw Error("Couldn't load support for older schematics.");py.FS.writeFile('/home/pyodide/legacy-states.json',await states.text());}
   for(const name of py.FS.readdir('/home/pyodide'))if(/^result.*\.txt$/.test(name))py.FS.unlink('/home/pyodide/'+name);
   inputPath=data.args[0];py.FS.writeFile(inputPath,new Uint8Array(await data.file.arrayBuffer()));
   py.globals.set('browser_args_json',JSON.stringify(data.args));py.globals.set('browser_max_bytes',data.maxBytes||0);py.globals.set('browser_format',raw=>formatItem(String(raw),data.syntax||'client'));py.globals.set('browser_file_key',String(data.fileKey||''));

@@ -1,8 +1,8 @@
-import {copyText,saveBlob} from './downloads.js?v=20261212.2';
-import {formatItem,exportFilename} from './item-format.js?v=20261212.2';
-import {createDatapack} from './datapack.js?v=20261212.2';
+import {copyText,saveBlob} from './downloads.js?v=20261212.3';
+import {formatItem,exportFilename} from './item-format.js?v=20261212.3';
+import {createDatapack} from './datapack.js?v=20261212.3';
 const sources=new Map();
-function source(id){if(!sources.has(id))sources.set(id,fetch(new URL(`./assets/creations/${id}.give.txt?v=20261212.2`,import.meta.url)).then(r=>{if(!r.ok)throw Error('The item couldn\'t load. Try again.');return r.text();}).catch(error=>{sources.delete(id);throw error;}));return sources.get(id);}
+function source(id){if(!sources.has(id))sources.set(id,fetch(new URL(`./assets/creations/${id}.give.txt?v=20261212.3`,import.meta.url)).then(r=>{if(!r.ok)throw Error('The item couldn\'t load. Try again.');return r.text();}).catch(error=>{sources.delete(id);throw error;}));return sources.get(id);}
 for(const card of document.querySelectorAll('.creation')){
  card.append(document.querySelector('#creation-export').content.cloneNode(true));
  const form=card.querySelector('form'),copy=card.querySelector('.copy'),save=card.querySelector('.download'),status=card.querySelector('.status'),recipient=card.querySelector('.recipient'),name=card.dataset.name;

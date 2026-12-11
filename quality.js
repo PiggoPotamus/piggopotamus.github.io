@@ -1,4 +1,4 @@
-import {paletteFor} from './codec.js?v=20261212.2';
+import {paletteFor} from './codec.js?v=20261212.3';
 
 const weights=[2,3,1];
 export function paletteTree(palette){
