@@ -723,7 +723,8 @@ def plan(tg: Target, effort: str, max_volume: int, progress: Optional[Callable[[
 
 
 OP_END = 'strict","'
-MERGE_MIN = 160  # a merged token must save more than its table entry weighs
+MERGE_MIN = 24  # uses a merged token needs at least, and more than its table entry's
+MERGE_EXTRA = 8  # bytes (its text, plus this) in a packet
 OP_BLOCK, OP_FILL, OP_CLONE = 0, 1, 2
 
 
@@ -748,9 +749,25 @@ class Encoded:
     def nbytes(self) -> int:
         return sum(len(c) for c in self.chunks)
 
+    @property
+    def packet(self) -> int:
+        """About what the chunks and the table take in a packet."""
+        return self.nbytes + 4 * len(self.chunks) + sum(len(k) + len(v.encode('utf-8')) + 5 for k, v in self.table.items())
 
-def encode(ops, names: Dict[int, str], off: Tuple[int, int, int], base: str, chunk_bytes: int = 1000) -> Encoded:
-    """base starts every command, e.g. "execute at <anchor> "."""
+
+PASS_ONE_MAX = 60_000  # characters of a chunk's first decoding pass (NBT strings hold 65,535 bytes)
+
+
+def pass_one_chars(chunk: bytes) -> int:
+    """Length of the command the decoder's first pass builds for a chunk."""
+    per = len('",storage:"p2:t",interpret:1b},{nbt:"t.')
+    return 400 + sum(per + len(byte_key(b)) for b in chunk)
+
+
+def encode(ops, names: Dict[int, str], off: Tuple[int, int, int], base: str, chunk_bytes: int = 1000,
+           cut_after: int = 0) -> Encoded:
+    """base starts every command, e.g. "execute at <anchor> ". With cut_after, a
+    chunk ends after that many ops (Encoded.split chunks), so they can be left out."""
     ox, oy, oz = off
     coords, kinds = [], []  # all coordinates in order; each op's kind and block
     for op in ops:
@@ -771,20 +788,30 @@ def encode(ops, names: Dict[int, str], off: Tuple[int, int, int], base: str, chu
     used_kinds = {k[0] for k in kinds}
     nfixed = len(used_kinds) + (OP_FILL in used_kinds) + (OP_CLONE in used_kinds)  # the fill's "run fill", the clone's end
     best = None
-    for reserve in (0, 24, 64):
-        cand = _encode(coords, kinds, values, blocks, names, base, nfixed, reserve, chunk_bytes)
-        if cand is None:
-            continue
-        if best is None or cand.nbytes < best.nbytes:
-            best = cand
-        if cand.saturated is False:
-            break
+    for cross in (False, True):
+        for reserve in (0, 24, 64):
+            size = chunk_bytes
+            while True:
+                cand = _encode(coords, kinds, values, blocks, names, base, nfixed, reserve, size, cross, cut_after)
+                if cand is None or max(map(pass_one_chars, cand.chunks), default=0) <= PASS_ONE_MAX:
+                    break
+                size = size * 4 // 5
+            if cand is None:
+                continue
+            if best is None or cand.packet < best.packet:
+                best = cand
+            if cand.saturated is False:
+                break
     if best is None:
         raise ValueError('the schematic has too many block types for one table')
     return best
 
 
-def _encode(coords, kinds, values, blocks, names, base, nfixed, reserve, chunk_bytes):
+OP_MARK = 0x10FFFF  # an op end in the token stream
+OP_END_CH, CUT_CH = chr(OP_MARK), chr(0x10FFFE)
+
+
+def _encode(coords, kinds, values, blocks, names, base, nfixed, reserve, chunk_bytes, cross=False, cut_after=0):
     vocab = choose_vocab(values, blocks, names, nfixed, reserve)
     if vocab is None:
         return None
@@ -837,9 +864,7 @@ def _encode(coords, kinds, values, blocks, names, base, nfixed, reserve, chunk_b
             flat.extend(chain.from_iterable(map(get, coords[i:i + 9])))
             i += 9
             flat.append(end_id)
-        flat.append(-1)
-    used = set(flat)
-    used.discard(-1)
+        flat.append(OP_MARK)
 
     def sym_text(s):
         k = s[0]
@@ -854,50 +879,83 @@ def _encode(coords, kinds, values, blocks, names, base, nfixed, reserve, chunk_b
         if k == 'M':
             return sym_text(s[1]) + sym_text(s[2])
         return text[s]
+    ops = ''.join(map(chr, flat)).split(OP_END_CH)
+    ops.pop()  # the stream ends with an op end
+    nops = len(ops)
+    every = max(1, chunk_bytes * 4 * nops // (3 * max(1, len(flat) - nops))) if cross else 0
+    cuts = set(range(every - 1, nops, every)) if every else set()
+    if cut_after:
+        cuts.add(cut_after - 1)
+    sep = '' if cross else OP_END_CH
+    s = ''.join(chain.from_iterable((op, CUT_CH if k in cuts else sep) for k, op in enumerate(ops)))
+    if cross:
+        bounds = sorted(cuts | {nops - 1})
+        counts = [b - a for a, b in zip([-1] + bounds, bounds)]
+    del ops, flat
+    marks = (OP_END_CH, CUT_CH)
+    lengths: Dict[str, int] = {}
+
+    def text_len(c):
+        n = lengths.get(c)
+        if n is None:
+            n = lengths[c] = len(sym_text(syms_list[ord(c)]).encode('utf-8'))
+        return n
+    used = set(s).difference(marks)
     slots = 256 - len(used)
     if slots < 0:
         return None
     saturated = slots <= 8
     while slots > 0:
-        pairs = Counter(zip(flat, flat[1:]))
-        for pair in [q for q in pairs if q[0] < 0 or q[1] < 0]:
-            del pairs[pair]
-        chosen = [q for q, n in pairs.most_common(min(slots, 32)) if n > MERGE_MIN]
-        if not chosen:
+        pairs = Counter(zip(s, s[1:]))
+        chosen = []
+        for (a, b), n in pairs.most_common():
+            if n <= MERGE_MIN or len(chosen) == min(slots, 32):
+                break
+            if a not in marks and b not in marks and n > text_len(a) + text_len(b) + MERGE_EXTRA:
+                chosen.append((a, b))
+        merged = 0
+        for a, b in chosen:
+            if s.count(a + b) > text_len(a) + text_len(b) + MERGE_EXTRA:  # earlier merges this round may have taken them
+                s = s.replace(a + b, chr(sid(('M', syms_list[ord(a)], syms_list[ord(b)]))))
+                merged += 1
+        if not merged:
             break
-        chosen_set = {q: sid(('M', syms_list[q[0]], syms_list[q[1]])) for q in chosen}
-        out, i, n = [], 0, len(flat)
-        while i < n:
-            if i + 1 < n and (flat[i], flat[i + 1]) in chosen_set:
-                out.append(chosen_set[(flat[i], flat[i + 1])])
-                i += 2
-            else:
-                out.append(flat[i])
-                i += 1
-        flat = out
-        used = set(flat)
-        used.discard(-1)
+        used = set(s).difference(marks)
         slots = 256 - len(used)
-    ordered = sorted((syms_list[i] for i in used), key=repr)
-    ids = {sym_id[s]: k for k, s in enumerate(ordered)}
-    table = {byte_key(k): sym_text(s) for k, s in enumerate(ordered)}
-    stream = bytes(map(ids.__getitem__, filter((-1).__ne__, flat)))
-    ends = compress(count(), map((-1).__eq__, flat))
-    chunks, counts = [], []
-    begin = n = start = 0
-    for done, sep in enumerate(ends):
-        end = sep - done  # stream offset of this op's end
-        if end - begin > chunk_bytes and start > begin:
-            chunks.append(stream[begin:start])
-            counts.append(n)
-            begin, n = start, 0
-        start = end
-        n += 1
-    if start > begin:
-        chunks.append(stream[begin:start])
-        counts.append(n)
+    ordered = sorted((syms_list[ord(c)] for c in used), key=repr)
+    table = {byte_key(k): sym_text(sym) for k, sym in enumerate(ordered)}
+    to_byte = {sym_id[sym]: chr(k) for k, sym in enumerate(ordered)}
+    chunks = []
+    if cross:
+        chunks = [p.translate(to_byte).encode('latin-1') for p in s.split(CUT_CH)]
+        if chunks and not chunks[-1]:
+            chunks.pop()
+    else:
+        counts = []
+        for seg in s.split(CUT_CH):
+            pieces = seg.split(OP_END_CH)
+            if pieces[-1] == '':
+                pieces.pop()
+            cur, size = [], 0
+            for p in pieces:
+                cur.append(p)
+                size += len(p)
+                if size >= chunk_bytes:
+                    chunks.append(''.join(cur))
+                    counts.append(len(cur))
+                    cur, size = [], 0
+            if cur:
+                chunks.append(''.join(cur))
+                counts.append(len(cur))
+        chunks = [c.translate(to_byte).encode('latin-1') for c in chunks]
     enc = Encoded(table, chunks, counts)
     enc.saturated = saturated
+    enc.split = 0
+    if cut_after:
+        done = 0
+        while done < cut_after:
+            done += counts[enc.split]
+            enc.split += 1
     return enc
 
 
@@ -1070,6 +1128,9 @@ def executor_blocks() -> List[str]:
     skip = 'run data modify block {GE} LastExecution set from block {RE} LastExecution'
     return setblocks(ring(176, [
         ('RE', 'scoreboard players set #n p2 0'),
+        'scoreboard players enable @a p2',
+        'execute if entity @a[scores={p2=-2}] run scoreboard players set #s p2 1',
+        'execute if score #s p2 matches 1 run data modify storage p2:l {} merge value {C:[],E:[],Q:[]}',
         'execute unless data storage p2:l C[0] if data storage p2:l E[0] run data modify storage p2:l Q append from storage p2:l E[]',
         'execute unless data storage p2:l C[0] run data remove storage p2:l E',
         'execute unless data storage p2:l Q[0] unless data storage p2:l C[0] run data merge block 28800024 176 28800002 {auto:1b}',
@@ -1087,7 +1148,7 @@ def decoder_blocks() -> List[str]:
     """Set up by the executor (the item's S list) when printing starts."""
     skip = 'run data modify block {GD} LastExecution set from block {RD} LastExecution'
     tdg = snbt(decode_template())
-    return setblocks(ring(182, [
+    return setblocks(ring(185, [
         ('RD', 'execute store result score #q p2 if data storage p2:l Q[]'),
         'execute if score #q p2 >= #m p2 ' + skip,
         'execute unless data storage p2:l C[0] ' + skip,
@@ -1233,31 +1294,95 @@ def item_weight(give: str) -> int:
     return total
 
 
+PACKET_MAX = 2097152  # bytes of a packet before it's compressed (Velocity, and so most servers)
+
+
+def _packet(v) -> int:
+    """v's size as network NBT."""
+    t = v[0]
+    if t == 'str':
+        return 2 + len(v[1].encode('utf-8'))
+    if t == 'arr':
+        return 4 + {'B': 1, 'I': 4, 'L': 8}[v[1]] * v[2]
+    if t == 'byte':
+        return 1
+    if t == 'int':
+        return 4
+    if t == 'num':
+        return 8
+    if t == 'list':
+        return 5 + sum(_packet(x) for x in v[1])
+    return 1 + sum(3 + len(k.encode('utf-8')) + _packet(x) for k, x in v[1])
+
+
+def _roots(v, path=''):
+    """The NBT roots a packet reads separately, each with its own weight limit:
+    custom_data, block_entity_data, and the custom_data of each item inside."""
+    if v[0] == 'comp':
+        for k, x in v[1]:
+            if k in ('custom_data', 'minecraft:custom_data', 'block_entity_data', 'minecraft:block_entity_data'):
+                yield path + k, x
+            else:
+                yield from _roots(x, path + k + '.')
+    elif v[0] == 'list':
+        for i, x in enumerate(v[1]):
+            yield from _roots(x, f'{path}{i}.')
+
+
+def item_sizes(give: str) -> Tuple[int, int]:
+    """(bytes the item takes in a packet, the heaviest NBT root's weight)."""
+    p = _SNBT(give, give.index('[') + 1)
+    size, heaviest = 64, 0  # the item and packet around the components
+    p.ws()
+    while p.s[p.i] != ']':
+        m = re.compile(r'[!a-z0-9_:.]+').match(p.s, p.i)
+        k = m.group(0)
+        p.i = m.end()
+        p.ws()
+        p.i += 1  # '='
+        v = p.value()
+        size += 3 + _packet(v)
+        roots = [v] if k in ('custom_data', 'block_entity_data') else [x for _, x in _roots(v)]
+        heaviest = max([heaviest] + [48 + _weight(x) for x in roots])
+        p.ws()
+        if p.s[p.i] == ',':
+            p.i += 1
+            p.ws()
+    return size, heaviest
+
+
 def split_payload(plan_: dict, budget: int, text_limit: int) -> List[dict]:
-    """Consecutive chunks per item, each item within `budget` weight and
-    `text_limit` characters of chunk text; block-entity commands go last."""
+    """Consecutive chunks per item, each item within `budget` packet bytes and
+    `text_limit` characters of chunk text; block-entity commands go last.
+    The first plan_['split'] chunks clear the area (A): they only run if the
+    player asks for that in the print dialog."""
     if budget <= 1000:
         raise ValueError('the loader leaves no room for the schematic in one item')
+    split = plan_.get('split', 0)
+
+    def part(cur, ents, ops):
+        return {'A': [c for k, c in cur if k < split], 'C': [c for k, c in cur if k >= split], 'E': ents, 'ops': ops}
     parts, cur, ops, w, txt = [], [], 0, 0, 0
-    for chunk, n in zip(plan_['chunks'], plan_['ops_per_chunk']):
-        cw, ct = 28 + len(chunk), len(snbt_bytes(chunk)) + 2
+    for k, (chunk, n) in enumerate(zip(plan_['chunks'], plan_['ops_per_chunk'])):
+        cw, ct = 4 + len(chunk), len(snbt_bytes(chunk)) + 2
         if cur and (w + cw > budget or txt + ct > text_limit):
-            parts.append({'C': cur, 'E': [], 'ops': ops})
+            parts.append(part(cur, [], ops))
             cur, ops, w, txt = [], 0, 0, 0
-        cur.append(chunk)
-        ops += n
+        cur.append((k, chunk))
+        ops += n if k >= split else 0
         w += cw
         txt += ct
     ents = plan_['E']
-    ew = nbt_weight_strings(ents) - 36 if ents else 0
+    ew = sum(2 + len(e.encode('utf-8')) for e in ents)
     if ents and cur and w + ew > budget:
-        parts.append({'C': cur, 'E': [], 'ops': ops})
+        parts.append(part(cur, [], ops))
         cur, ops, w = [], 0, 0
-    parts.append({'C': cur, 'E': list(ents), 'ops': ops + len(ents)})
-    if ew > budget:
+    parts.append(part(cur, list(ents), ops + len(ents)))
+    if ew > budget or (ents and nbt_weight_strings(ents) > NBT_QUOTA * QUOTA_SHARE - 250_000):
         raise ValueError('the block-entity data alone is too big for one item; try "Remove block data"')
     build = zlib.crc32(b''.join(bytes(c) for c in plan_['chunks']) + repr(plan_['T']).encode())
     for k, p in enumerate(parts, 1):
-        p['payload'] = {'S': plan_['S'], 'C': p['C'], 'T': plan_['T'], 'E': p['E'], 'restore': plan_.get('restore', []),
+        p['payload'] = {'S': plan_['S'], 'A': p['A'], 'C': p['C'], 'T': plan_['T'], 'E': p['E'],
+                        'restore': plan_.get('restore', []), 'air': plan_.get('air', False),
                         'part': {'k': k, 'n': len(parts), 'id': f'{build:08x}'} if len(parts) > 1 else None}
     return parts

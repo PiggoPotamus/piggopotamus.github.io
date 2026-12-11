@@ -1,5 +1,5 @@
-import {encodeMidp,encodeBest} from './midp-codec.js?v=20261031.12';
-import {nbtSize,nbtWeight} from './numeric-codec.js?v=20261031.12';
+import {encodeMidp,encodeBest} from './midp-codec.js?v=20261212.2';
+import {nbtSize,nbtWeight} from './numeric-codec.js?v=20261212.2';
 const utf8=new TextEncoder();
 export const bytes=s=>utf8.encode(s).length;
 export function snbt(v){

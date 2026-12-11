@@ -1,7 +1,7 @@
-import {copyText,saveBlob} from './downloads.js?v=20261031.12';
-import {createDatapack,syncRecipient} from './datapack.js?v=20261031.12';
-import {exportFilename,exportExtension,formatItem} from './item-format.js?v=20261031.12';
-import {argsFor} from './schematic-options.js?v=20261031.12';
+import {copyText,saveBlob} from './downloads.js?v=20261212.2';
+import {createDatapack,syncRecipient} from './datapack.js?v=20261212.2';
+import {exportFilename,exportExtension,formatItem} from './item-format.js?v=20261212.2';
+import {argsFor} from './schematic-options.js?v=20261212.2';
 const $=s=>document.querySelector(s),form=$('#schemSettings');
 let file=null,worker=null,busy=false,files=[],floor=0,started=0,elapsedTimer=null;
 function progress(value,message){floor=Math.max(floor,value);$('#schemProgress').value=floor;$('#schemPercent').textContent=Math.round(floor*100)+'%';$('#schemStatus').textContent=message;}
@@ -10,7 +10,7 @@ function error(message){$('#schemError').textContent=message;$('#schemError').hi
 function notify(text){$('#schemNotice').textContent=text;$('#schemNotice').hidden=!text;}
 let overLimit='';
 function clear(){files=[];overLimit='';notify('');$('#schemFiles').replaceChildren();error('');}
-function choose(chosen){if(busy||!chosen)return;if(!/\.(?:schem|litematic|schematic)$/i.test(chosen.name)||chosen.size>100*1024*1024){error('Choose a .schem, .litematic or .schematic file under 100 MB.');return;}file=chosen;clear();floor=0;$('#schemElapsed').textContent='0.0 s';progress(0,'Ready to convert');$('#schemName').textContent=chosen.name;$('#schemLog').textContent='';setBusy(false);}
+function choose(chosen){if(busy||!chosen)return;if(!/\.(?:schem|litematic|schematic)$/i.test(chosen.name)||chosen.size>100*1024*1024){error('Choose a .schem, .litematic or .schematic file under 100 MB.');return;}file=chosen;clear();floor=0;$('#schemElapsed').textContent='0.0 s';progress(0,'Ready to convert');$('#schemName').textContent=chosen.name;$('#schemLog').textContent='';setBusy(false);startEarly();}
 function download(output){saveBlob(new Blob([output.text],{type:'text/plain;charset=utf-8'}),exportFilename(file.name.replace(/\.(?:schem|litematic|schematic)$/i,'')+'_'+output.name.replace(/\.[^.]+$/,''),output.name.endsWith('.mcfunction')?'datapack':output.name.endsWith('.snbt')?'snbt':'client'));}
 async function downloadPack(button){
  if(!form.reportValidity())return;
@@ -29,24 +29,35 @@ function showFiles(){
   const save=document.createElement('button');save.textContent='Download '+output.name.slice(output.name.lastIndexOf('.'));save.onclick=()=>download(output);row.append(label,copy,save);$('#schemFiles').append(row);
  }
 }
-function getWorker(){if(worker)return worker;worker=new Worker(new URL('./schematic-worker.js?v=20261031.12',import.meta.url),{type:'module'});worker.onmessage=({data})=>{if(data.type==='progress')progress(data.value,data.message);else if(data.type==='log'){const log=$('#schemLog');log.textContent=(log.textContent+'\n'+data.text).slice(-60000);log.scrollTop=log.scrollHeight;}else if(data.type==='notice')notify(data.text);else if(data.type==='warn')overLimit=data.text;else if(data.type==='done'){notify(overLimit);files=data.files;progress(1,'Complete');setBusy(false);showFiles();}else if(data.type==='error'){error(data.message);progress(floor,'Failed');setBusy(false);}};worker.onerror=()=>{error('The converter couldn\'t load. Check your connection and try again.');progress(floor,'Failed');setBusy(false);worker?.terminate();worker=null;};return worker;}
+let jobs=0,shownJob=0,early=null,earlyTimer=null,behind=null;
+function handle(data){if(data.type==='progress')progress(data.value,data.message);else if(data.type==='log'){const log=$('#schemLog');log.textContent=(log.textContent+'\n'+data.text).slice(-60000);log.scrollTop=log.scrollHeight;}else if(data.type==='notice')notify(data.text);else if(data.type==='warn')overLimit=data.text;else if(data.type==='done'){notify(overLimit);files=data.files;progress(1,'Complete');setBusy(false);showFiles();if(quickAgain){quickAgain=false;quickConvert();}}else if(data.type==='error'){error(data.message);progress(floor,'Failed');setBusy(false);}}
+function getWorker(){if(worker)return worker;worker=new Worker(new URL('./schematic-worker.js?v=20261212.2',import.meta.url),{type:'module'});worker.onmessage=({data})=>{if(data.job===shownJob)handle(data);else if(early&&data.job===early.id){early.messages.push(data);if(data.type==='done'||data.type==='error')early.finished=true;}else if(behind&&data.job===behind.id&&(data.type==='progress'||data.type==='log'))handle(data);};worker.onerror=()=>{early=null;error('The converter couldn\'t load. Check your connection and try again.');progress(floor,'Failed');setBusy(false);worker?.terminate();worker=null;};return worker;}
+function request(){const settings=Object.fromEntries(new FormData(form)),message={file,fileKey:[file.name,file.size,file.lastModified].join('|'),args:argsFor(settings,file.name),syntax:settings.syntax,maxBytes:Number(settings.maxSizeKB||0)*1000};return {message,key:JSON.stringify([message.fileKey,message.args,message.syntax,message.maxBytes])};}
+function startEarly(){clearTimeout(earlyTimer);earlyTimer=setTimeout(()=>{if(busy||!file||!form.checkValidity())return;const {message,key}=request();if(early?.key===key)return;early={id:++jobs,key,messages:[]};try{getWorker().postMessage({...message,job:early.id});}catch{early=null;}},600);}
 $('#schemDrop').onclick=()=>$('#schemFile').click();$('#schemFile').onchange=e=>{choose(e.target.files[0]);e.target.value='';};$('#schemDrop').ondragover=e=>e.preventDefault();$('#schemDrop').ondrop=e=>{e.preventDefault();choose(e.dataTransfer.files[0]);};
 function sizeWarning(){$('#schemSizeWarn').hidden=!(Number(form.elements.maxSizeKB.value)>8100);}
+const QUICK=new Set(['name','author','description','credit','boundsBlock','thickness','maxSizeKB']);
+let quickTimer=null,quickAgain=false;
+function quickConvert(){clearTimeout(quickTimer);quickTimer=setTimeout(()=>{if(busy){quickAgain=true;return;}if(file&&form.checkValidity())convert('Updating the item…');},400);}
 form.onsubmit=e=>e.preventDefault();form.oninput=e=>{
  sizeWarning();
- syncRecipient(form,$('#recipientField'));if(!files.length)return;
- if(e.target.name==='recipient'){showFiles();return;}
- if(e.target.name==='syntax'){
+ syncRecipient(form,$('#recipientField'));
+ if(e.target.name==='recipient'&&files.length){showFiles();return;}
+ if(QUICK.has(e.target.name)){if(files.length)quickConvert();return;}
+ if(e.target.name==='syntax'&&files.length){
   try{
    const syntax=form.elements.syntax.value,next=files.map(output=>({name:output.name.replace(/\.[^.]+$/,exportExtension(syntax)),text:formatItem(output.text,syntax)+'\n'})),limit=Number(form.elements.maxSizeKB.value)*1000;
    if(!limit||next.every(output=>new TextEncoder().encode(output.text).length<=limit)){files=next;error('');showFiles();progress(1,'Output format updated');return;}
    clear();progress(floor,'This format needs smaller parts. Press Convert again.');return;
   }catch(err){clear();error(err.message);return;}
  }
+ if(!QUICK.has(e.target.name)&&e.target.name!=='syntax'&&e.target.name!=='recipient')startEarly();
+ if(!files.length)return;
  clear();progress(floor,'Settings changed. Convert again.');
 };
-$('#schemConvert').onclick=()=>{if(busy||!file||!form.reportValidity())return;clear();floor=0;$('#schemLog').textContent='';progress(.01,'Preparing…');const settings=Object.fromEntries(new FormData(form));setBusy(true);try{getWorker().postMessage({file,args:argsFor(settings,file.name),syntax:settings.syntax,maxBytes:Number(settings.maxSizeKB||0)*1000});}catch(e){error(e.message);setBusy(false);}};
-$('#schemCancel').onclick=()=>{worker?.terminate();worker=null;setBusy(false);progress(floor,'Cancelled');};window.addEventListener('beforeunload',()=>worker?.terminate());
+function convert(text='Preparing…'){clearTimeout(earlyTimer);clear();floor=0;$('#schemLog').textContent='';progress(.01,text);let job;try{job=request();}catch(e){error(e.message);return;}const {message,key}=job;setBusy(true);try{if(early?.key===key){shownJob=early.id;const done=early.messages;early=null;for(const data of done)handle(data);return;}behind=early&&!early.finished?early:null;if(behind)for(const data of behind.messages)if(data.type==='progress'||data.type==='log')handle(data);early=null;shownJob=++jobs;getWorker().postMessage({...message,job:shownJob});}catch(e){error(e.message);setBusy(false);}}
+$('#schemConvert').onclick=()=>{if(busy||!file||!form.reportValidity())return;quickAgain=false;clearTimeout(quickTimer);convert();};
+$('#schemCancel').onclick=()=>{worker?.terminate();worker=null;early=behind=null;setBusy(false);progress(floor,'Cancelled');};window.addEventListener('beforeunload',()=>worker?.terminate());
 
 syncRecipient(form,$('#recipientField'));
 

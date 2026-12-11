@@ -4,7 +4,11 @@ import os
 import schem_to_commands as core
 
 
-def convert(argv, max_bytes, formatter):
+_kept = {'file': None, 'results': {}}
+_PLAIN = (int, float, str, bool, tuple, type(None))
+
+
+def convert(argv, max_bytes, formatter, file_key=''):
     """Run the converter. Items always stay under the server's item-data limit;
     a positive max_bytes also keeps every exported item under that size."""
     max_bytes = int(max_bytes)
@@ -13,14 +17,20 @@ def convert(argv, max_bytes, formatter):
     names = ('inspect_schematic_header', 'load_schematic', 'build_print', 'render_dynamic_item')
     original = {name: getattr(core, name) for name in names}
     old_limit = core.ITEM_FILL_PAYLOAD_LIMIT_BYTES
-    cache = {}
+    if not file_key or file_key != _kept['file']:
+        _kept['file'], _kept['results'] = file_key, {}
+    cache = _kept['results'] if file_key else {}
     sizes = []
 
     def cached(name):
         def call(*args, **kwargs):
-            if name not in cache:
-                cache[name] = original[name](*args, **kwargs)
-            return cache[name]
+            key = (name, tuple(a for a in args if isinstance(a, _PLAIN)),
+                   tuple(sorted((k, v) for k, v in kwargs.items() if isinstance(v, _PLAIN))))
+            if key not in cache:
+                cache[key] = original[name](*args, **kwargs)
+            elif name == 'build_print':
+                print('Reusing the packed build from the last conversion.', flush=True)
+            return cache[key]
         return call
 
     for name in names[:3]:
